@@ -11,7 +11,8 @@ const (
 	reputationJustice     = "justice"
 
 	reputationHalfLifeDays = 60
-	reputationPriorWeight  = 4.0
+	stewardshipPriorWeight = 2.5
+	otherPriorWeight       = 4.0
 	reputationEvidenceCap  = 8.0
 )
 
@@ -75,10 +76,17 @@ func (e *evidence) add(day int, signal float64) {
 	}
 }
 
-// score is a neutral-prior estimate in [-1, 1]. Four units of prior evidence
-// keep sparse or ambiguous observations from becoming decisive.
-func (e evidence) score() float64 {
-	return (e.Positive - e.Negative) / (reputationPriorWeight + e.Positive + e.Negative)
+func reputationPrior(kind string) float64 {
+	if kind == reputationStewardship {
+		return stewardshipPriorWeight
+	}
+	return otherPriorWeight
+}
+
+// score is a neutral-prior estimate in [-1, 1]. The more frequently observed
+// stewardship category can respond sooner; sparse categories remain cautious.
+func (e evidence) score(prior float64) float64 {
+	return (e.Positive - e.Negative) / (prior + e.Positive + e.Negative)
 }
 
 func (r *reputation) decay(day int) {
@@ -156,7 +164,7 @@ func (m *memory) reputationScore(id int, kind string, day int) float64 {
 	r.decay(day)
 	m.Reputation[id] = r
 	if evidence := r.forKind(kind); evidence != nil {
-		return evidence.score()
+		return evidence.score(reputationPrior(kind))
 	}
 	return 0
 }
@@ -180,5 +188,10 @@ func (m *memory) moreSuitable(a, b int, kind string, day int) bool {
 
 func (m *memory) misusedTradeOffice(id int) bool {
 	r := m.Reputation[id].Trade
-	return r.Negative >= 1 && r.score() <= -0.20
+	return r.Negative >= 1 && r.score(otherPriorWeight) <= -0.20
+}
+
+func (m *memory) underperformedJusticeOffice(id int) bool {
+	r := m.Reputation[id].Justice
+	return r.Negative >= 1 && r.score(otherPriorWeight) < 0
 }

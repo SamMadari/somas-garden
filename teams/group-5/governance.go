@@ -78,7 +78,7 @@ func (m *memory) nominate(v View, role string) int {
 		if role == "trade" && !m.misusedTradeOffice(current) {
 			return -1
 		}
-		if role == "justice" && m.reputationScore(current, kind, v.AbsoluteDay) >= 0 {
+		if role == "justice" && !m.underperformedJusticeOffice(current) {
 			return -1
 		}
 	}
