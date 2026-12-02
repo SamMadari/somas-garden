@@ -2,6 +2,8 @@
 
 package main
 
+import "slices"
+
 // Record the opening store with the receipt. A Justice elected later in the
 // month can still distinguish a hungry resident from a repeat offender.
 func (m *memory) observeBreaches(v View) {
@@ -33,6 +35,25 @@ func sanctionFor(b breach, prior int) string {
 		return "lastPlace"
 	}
 	return "fine"
+}
+
+func (m *memory) reviewOpenBreaches(v View, morning []plotMemory, day *dailyEvidence) {
+	queued := map[int]bool{}
+	for _, pending := range v.Pending {
+		if pending.Input.Kind == "sanction" {
+			queued[pending.Input.Evidence] = true
+		}
+	}
+	for evidence, b := range m.Breaches {
+		p := v.Plots[b.Plot]
+		if !p.Government || !slices.Contains(p.Residents, b.Target) {
+			delete(m.Breaches, evidence)
+			continue
+		}
+		if b.Day == v.Day-1 && b.Day < v.Settings.Days-2 && !queued[evidence] && morning[b.Plot].Justice >= 0 {
+			day.signal(morning[b.Plot].Justice, reputationJustice, -0.5)
+		}
+	}
 }
 
 func (m *memory) justiceOrders(v View) []Order {

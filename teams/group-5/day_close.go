@@ -2,16 +2,10 @@
 
 package main
 
-import (
-	"slices"
-)
+import "slices"
 
 func (m *memory) closeDay(v View) {
-	morning := m.morningRules(v)
-	m.observeBreaches(v)
-	if m.Trust == nil {
-		m.Trust = map[int]float64{}
-	}
+	m.decayReputations(v.AbsoluteDay)
 	if m.Trade == nil {
 		m.Trade = map[int]tradeRecord{}
 	}
@@ -21,18 +15,13 @@ func (m *memory) closeDay(v View) {
 	if m.Body == nil {
 		m.Body = map[int]float64{}
 	}
+	morning := m.morningRules(v)
+	m.observeBreaches(v)
 	m.reviewOwnBallots(v)
 	day := m.readDailyActions(v, morning)
-	recordVoteAgreement(v, day.trustChange)
-	m.reviewOpenBreaches(v, morning, day.trustChange)
-	m.closePlots(v, morning, day)
-
-	for id, change := range day.trustChange {
-		m.Trust[id] = min(1, max(-1, m.Trust[id]+change))
-	}
-	for id := range day.misusedDonations {
-		m.Trust[id] = min(trustAfterDonationMisuse, m.Trust[id])
-	}
+	m.reviewOpenBreaches(v, morning, &day)
+	m.closePlots(v, morning, &day)
+	day.apply(m, v.AbsoluteDay)
 }
 
 // Offices and rules can disappear during transfers or eating. Start with
@@ -73,39 +62,72 @@ func (m *memory) morningRules(v View) []plotMemory {
 	return today
 }
 
-func (m *memory) closePlots(v View, morning []plotMemory, day dailyEvidence) {
+func (m *memory) closePlots(v View, morning []plotMemory, day *dailyEvidence) {
 	m.Plots = make([]plotMemory, len(v.Plots))
+	for target, shares := range day.tradeRelief {
+		delivered := 0.0
+		for _, amount := range shares {
+			delivered += amount
+		}
+		needed := delivered + float64(v.Plots[target].AidNeeded)
+		if needed > 0 {
+			for id, amount := range shares {
+				day.signal(id, reputationTrade, min(1, amount/needed))
+			}
+		}
+	}
+	harvestedByPlot := make([]int, len(v.Plots))
+	for _, p := range v.Plots {
+		for _, id := range p.HarvestOrder {
+			harvestedByPlot[p.ID] += day.harvested[id]
+		}
+	}
+
 	for _, p := range v.Plots {
 		n := len(p.HarvestOrder)
 		old := morning[p.ID]
-		standard := old.Quota
-		if v.Day <= 2 {
-			standard = earlyHarvest(v, p.Capacity, n)
-		} else if standard < 0 {
-			standard = old.Private
-		}
-		if remaining(v) > 2 {
+		stockAtHarvest := max(0, fieldStock(p.Stock)-day.planted[p.ID]+harvestedByPlot[p.ID])
+		pressure := float64(stockAtHarvest) < needPerResident(v)*float64(n)
+		if remaining(v) > 2 && n > 0 && v.Settings.DailyFood > 0 {
+			pressureFactor := 0.25
+			if pressure {
+				pressureFactor = 1
+			}
 			for _, id := range p.HarvestOrder {
-				switch {
-				case day.breachedQuota[id]:
-					day.trustChange[id] += trustForQuotaBreach
-				case day.harvested[id] <= standard:
-					day.trustChange[id] += trustForQuotaCompliance
-				case old.Quota < 0:
-					day.trustChange[id] += trustPerExtraCarrot * float64(day.harvested[id]-standard)
+				startFood := day.openingFood[id]
+				need := v.Settings.DailyFood
+				body := day.bodyBefore[id]
+				if body == 0 && v.Settings.BodyCapacity > 0 {
+					if _, seen := day.bodyBefore[id]; !seen {
+						body = v.Settings.BodyCapacity
+					}
+				}
+				if body < v.Settings.BodyCapacity {
+					need++
+				}
+				immediateNeed := max(0, need-startFood)
+				surplusHarvest := day.harvested[id] - immediateNeed
+				if surplusHarvest > 0 {
+					severity := min(1, float64(surplusHarvest)/float64(max(1, need)))
+					day.signal(id, reputationStewardship, -severity*pressureFactor)
+				} else if pressure && startFood >= need {
+					day.signal(id, reputationStewardship, 0.5)
 				}
 			}
 		}
-		if old.Trade >= 0 && !day.sentGift[old.Trade] && day.foodBeforeGifts[old.Trade] > storeTarget {
-			for target := range day.blighted {
-				if target != p.ID && morning[target].Trade >= 0 {
-					day.trustChange[old.Trade] += trustForSkippedRelief
+
+		if old.Trade >= 0 && !day.sentRelief[old.Trade] &&
+			day.foodBeforeGifts[old.Trade] > v.Settings.DailyFood+storeTarget {
+			for target := range v.Plots {
+				if target != p.ID && morning[target].Trade >= 0 && v.Plots[target].AidNeeded > 0 {
+					day.signal(old.Trade, reputationTrade, -0.5)
 					break
 				}
 			}
 		}
-		// No harvest occurs after proposals. Subtract only actual planting to
-		// recover R. A failed field has no residents left to harvest tomorrow.
+
+		// No harvest occurs after proposals. Subtract actual planting to recover
+		// post-harvest stock for tomorrow's quota forecast.
 		postHarvest := max(0, fieldStock(p.Stock)-day.planted[p.ID])
 		q := nextQuota(v, p.Capacity, n, postHarvest, old.Quota, old.Private)
 		m.Plots[p.ID] = plotMemory{

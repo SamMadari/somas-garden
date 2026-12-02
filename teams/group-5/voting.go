@@ -38,14 +38,19 @@ func (m *memory) preferredCandidates(v View) map[string]int {
 			continue
 		}
 		h := holder(p.Roles, in.Key)
-		if h >= 0 && m.trust(in.Target) <= m.trust(h) {
+		kind := reputationTrade
+		if in.Key == "justice" {
+			kind = reputationJustice
+		}
+		targetScore := m.reputationScore(in.Target, kind, v.AbsoluteDay)
+		if h >= 0 && !m.moreSuitable(in.Target, h, kind, v.AbsoluteDay) {
 			continue
 		}
-		if m.trust(in.Target) < 0 && (in.Key == "justice" || h >= 0) {
+		if targetScore < 0 && (in.Key == "justice" || in.Key == "trade" || h >= 0) {
 			continue
 		}
 		old := best[in.Key]
-		if in.Target == v.Self.ID || (old != v.Self.ID && m.moreTrusted(in.Target, old)) {
+		if in.Target == v.Self.ID || (old != v.Self.ID && m.moreSuitable(in.Target, old, kind, v.AbsoluteDay)) {
 			best[in.Key] = in.Target
 		}
 	}
@@ -94,11 +99,15 @@ func (m *memory) ballotVote(v View, in Proposal, candidates map[string]int, desi
 		if in.Target == candidates[in.Key] {
 			return "yes"
 		}
-		if m.trust(in.Target) < 0 {
+		kind := reputationTrade
+		if in.Key == "justice" {
+			kind = reputationJustice
+		}
+		if m.reputationScore(in.Target, kind, v.AbsoluteDay) < 0 {
 			return "no"
 		}
 	case "revoke":
-		return yesOrNo(in.Key == "justice" && m.trust(in.Target) < 0)
+		return yesOrNo(in.Key == "justice" && m.reputationScore(in.Target, reputationJustice, v.AbsoluteDay) < 0)
 	case "repeal":
 		if in.Key == "quota" {
 			return "no"

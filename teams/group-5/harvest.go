@@ -8,10 +8,6 @@ import (
 	"slices"
 )
 
-const (
-	selfTrust = 0.5 // Trust we give ourselves when ranking the harvest order.
-)
-
 func fieldStock(stock *int) int {
 	if stock == nil {
 		return 0
@@ -38,18 +34,15 @@ func (m *memory) ranking(v View) []int {
 	order := slices.Clone(p.Residents)
 	food := publicBalances(v)
 	food[v.Self.ID] = v.Self.Food
-	trust := func(id int) float64 {
-		if id == v.Self.ID {
-			return selfTrust
-		}
-		return m.trust(id)
-	}
 	slices.SortFunc(order, func(a, b int) int {
-		if byTrust := cmp.Compare(trust(b), trust(a)); byTrust != 0 {
-			return byTrust
-		}
 		if byFood := cmp.Compare(food[a], food[b]); byFood != 0 {
 			return byFood
+		}
+		if byStewardship := cmp.Compare(
+			m.reputationScore(b, reputationStewardship, v.AbsoluteDay),
+			m.reputationScore(a, reputationStewardship, v.AbsoluteDay),
+		); byStewardship != 0 {
+			return byStewardship
 		}
 		return cmp.Compare(a, b)
 	})

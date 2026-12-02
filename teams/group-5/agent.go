@@ -30,10 +30,8 @@ func Decide(v View) Action {
 		m.closeDay(v)
 		return m.withMemory(Action{})
 	case "month_end":
-		for id := range m.Trust {
-			m.Trust[id] *= forgiveness
-		}
-		m = memory{Trust: m.Trust}
+		m.decayReputations(v.AbsoluteDay)
+		m = memory{Reputation: m.Reputation}
 		return m.withMemory(Action{})
 	}
 

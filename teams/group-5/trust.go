@@ -2,69 +2,183 @@
 
 package main
 
-import (
-	"slices"
-)
+import "math"
 
 const (
-	forgiveness = 0.8
+	reputationStewardship = "stewardship"
+	reputationProvision   = "provision"
+	reputationTrade       = "trade"
+	reputationJustice     = "justice"
+
+	reputationHalfLifeDays = 60
+	reputationPriorWeight  = 4.0
+	reputationEvidenceCap  = 8.0
 )
 
-const (
-	trustForPledge           = 0.05
-	trustForRelief           = 0.30
-	trustForSkippedRelief    = -0.20
-	trustAfterDonationMisuse = -0.90
-	trustForProperSanction   = 0.05
-	trustForFiningEmptyStore = -0.20
-	trustForMissedSanction   = -0.05
-	trustForVoteAgreement    = 0.02
-	trustForQuotaCompliance  = 0.02
-	trustForQuotaBreach      = -0.20
-	trustPerExtraCarrot      = -0.05
-)
-
-// trust is the score used for ranking, placement, nominations and votes.
-func (m *memory) trust(id int) float64 { return m.Trust[id] }
-
-func (m *memory) moreTrusted(a, b int) bool {
-	return b < 0 || m.trust(a) > m.trust(b) || (m.trust(a) == m.trust(b) && a < b)
+// evidence stores decaying, weighted observations. Positive and negative
+// evidence are kept separately so the estimate remains neutral when unknown.
+type evidence struct {
+	Positive float64 `json:"positive,omitempty"`
+	Negative float64 `json:"negative,omitempty"`
+	Updated  int     `json:"updated,omitempty"`
 }
 
-func recordVoteAgreement(v View, trustChange map[int]float64) {
-	for _, b := range v.Proposals {
-		if b.Closes != v.AbsoluteDay {
-			continue
-		}
-		mine := b.Votes[v.Self.ID]
-		if mine != "yes" && mine != "no" {
-			continue
-		}
-		for id, other := range b.Votes {
-			if other == mine {
-				trustChange[id] += trustForVoteAgreement
-			} else if other == "yes" || other == "no" {
-				trustChange[id] -= trustForVoteAgreement
-			}
-		}
+type reputation struct {
+	Stewardship evidence `json:"stewardship,omitempty"`
+	Provision   evidence `json:"provision,omitempty"`
+	Trade       evidence `json:"trade,omitempty"`
+	Justice     evidence `json:"justice,omitempty"`
+}
+
+type dailySignals struct {
+	Sum float64
+}
+
+type reputationSignals struct {
+	Stewardship dailySignals
+	Provision   dailySignals
+	Trade       dailySignals
+	Justice     dailySignals
+}
+
+func (e *evidence) decay(day int) {
+	if e.Updated == 0 {
+		e.Updated = day
+		return
+	}
+	if day <= e.Updated {
+		return
+	}
+	retention := math.Pow(0.5, float64(day-e.Updated)/reputationHalfLifeDays)
+	e.Positive *= retention
+	e.Negative *= retention
+	e.Updated = day
+}
+
+func (e *evidence) add(day int, signal float64) {
+	e.decay(day)
+	signal = max(-1, min(1, signal))
+	if signal == 0 {
+		return
+	}
+	weight := math.Abs(signal)
+	old := e.Positive + e.Negative
+	if old+weight > reputationEvidenceCap && old > 0 {
+		keep := max(0, reputationEvidenceCap-weight) / old
+		e.Positive *= keep
+		e.Negative *= keep
+	}
+	if signal > 0 {
+		e.Positive += weight
+	} else {
+		e.Negative += weight
 	}
 }
 
-func (m *memory) reviewOpenBreaches(v View, morning []plotMemory, trustChange map[int]float64) {
-	queued := map[int]bool{}
-	for _, p := range v.Pending {
-		if p.Input.Kind == "sanction" {
-			queued[p.Input.Evidence] = true
-		}
+// score is a neutral-prior estimate in [-1, 1]. Four units of prior evidence
+// keep sparse or ambiguous observations from becoming decisive.
+func (e evidence) score() float64 {
+	return (e.Positive - e.Negative) / (reputationPriorWeight + e.Positive + e.Negative)
+}
+
+func (r *reputation) decay(day int) {
+	r.Stewardship.decay(day)
+	r.Provision.decay(day)
+	r.Trade.decay(day)
+	r.Justice.decay(day)
+}
+
+func (r *reputation) forKind(kind string) *evidence {
+	switch kind {
+	case reputationStewardship:
+		return &r.Stewardship
+	case reputationProvision:
+		return &r.Provision
+	case reputationTrade:
+		return &r.Trade
+	case reputationJustice:
+		return &r.Justice
+	default:
+		return nil
 	}
-	for evidence, b := range m.Breaches {
-		p := v.Plots[b.Plot]
-		if !p.Government || !slices.Contains(p.Residents, b.Target) {
-			delete(m.Breaches, evidence)
-			continue
-		}
-		if b.Day == v.Day-1 && b.Day < v.Settings.Days-2 && !queued[evidence] && morning[b.Plot].Justice >= 0 {
-			trustChange[morning[b.Plot].Justice] += trustForMissedSanction
-		}
+}
+
+func (s *dailySignals) add(signal float64) {
+	if signal == 0 {
+		return
 	}
+	s.Sum += signal
+}
+
+func (s dailySignals) value() float64 {
+	return max(-1, min(1, s.Sum))
+}
+
+func (r *reputationSignals) add(kind string, signal float64) {
+	switch kind {
+	case reputationStewardship:
+		r.Stewardship.add(signal)
+	case reputationProvision:
+		r.Provision.add(signal)
+	case reputationTrade:
+		r.Trade.add(signal)
+	case reputationJustice:
+		r.Justice.add(signal)
+	}
+}
+
+func (m *memory) decayReputations(day int) {
+	for id, r := range m.Reputation {
+		r.decay(day)
+		m.Reputation[id] = r
+	}
+}
+
+func (m *memory) addReputation(id int, kind string, signal float64, day int) {
+	if signal == 0 {
+		return
+	}
+	if m.Reputation == nil {
+		m.Reputation = map[int]reputation{}
+	}
+	r := m.Reputation[id]
+	if evidence := r.forKind(kind); evidence != nil {
+		evidence.add(day, signal)
+	}
+	m.Reputation[id] = r
+}
+
+func (m *memory) reputationScore(id int, kind string, day int) float64 {
+	if m.Reputation == nil {
+		m.Reputation = map[int]reputation{}
+	}
+	r := m.Reputation[id]
+	r.decay(day)
+	m.Reputation[id] = r
+	if evidence := r.forKind(kind); evidence != nil {
+		return evidence.score()
+	}
+	return 0
+}
+
+func (m *memory) moreReliable(a, b int, kind string, day int) bool {
+	return b < 0 || m.reputationScore(a, kind, day) > m.reputationScore(b, kind, day) ||
+		(m.reputationScore(a, kind, day) == m.reputationScore(b, kind, day) && a < b)
+}
+
+func (m *memory) moreSuitable(a, b int, kind string, day int) bool {
+	if b < 0 {
+		return true
+	}
+	aRole := m.reputationScore(a, kind, day)
+	bRole := m.reputationScore(b, kind, day)
+	if aRole != bRole {
+		return aRole > bRole
+	}
+	return m.moreReliable(a, b, reputationStewardship, day)
+}
+
+func (m *memory) misusedTradeOffice(id int) bool {
+	r := m.Reputation[id].Trade
+	return r.Negative >= 1 && r.score() <= -0.20
 }
