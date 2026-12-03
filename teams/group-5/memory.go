@@ -9,7 +9,9 @@ import (
 type plotMemory struct {
 	Private, Quota, Trade, Justice int
 	QuotaTarget, QuotaTargetDays   int
+	FieldStock, FieldDeclineDays   int
 	QuotaTargetSeen                bool
+	FieldStockSeen                 bool
 }
 
 type tradeRecord struct {

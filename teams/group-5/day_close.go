@@ -121,14 +121,21 @@ func (m *memory) closePlots(v View, morning []plotMemory, day dailyEvidence) {
 		if old.QuotaTargetSeen && old.QuotaTarget == q {
 			quotaTargetDays = old.QuotaTargetDays + 1
 		}
+		fieldDeclineDays := 0
+		if old.FieldStockSeen && postHarvest < old.FieldStock {
+			fieldDeclineDays = old.FieldDeclineDays + 1
+		}
 		m.Plots[p.ID] = plotMemory{
-			Private:         q,
-			Quota:           quota(p.Rules["quota"]),
-			Trade:           holder(p.Roles, "trade"),
-			Justice:         holder(p.Roles, "justice"),
-			QuotaTarget:     q,
-			QuotaTargetDays: quotaTargetDays,
-			QuotaTargetSeen: true,
+			Private:          q,
+			Quota:            quota(p.Rules["quota"]),
+			Trade:            holder(p.Roles, "trade"),
+			Justice:          holder(p.Roles, "justice"),
+			QuotaTarget:      q,
+			QuotaTargetDays:  quotaTargetDays,
+			FieldStock:       postHarvest,
+			FieldDeclineDays: fieldDeclineDays,
+			QuotaTargetSeen:  true,
+			FieldStockSeen:   true,
 		}
 	}
 }
