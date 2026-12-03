@@ -6,25 +6,25 @@ This guide explains what the Group 5 agent does and how its design connects to t
 
 ## The strategy in one pass
 
-1. **Choose a plot with a workable social and resource position.** Avoid groups with several residents whose learned trust is very low; among the remaining plots, prefer less crowding and a more trusted population.
-2. **Share harvest access by need and trust.** Rank residents with higher trust first. Break ties by current food balance, then agent ID. Ask for a conservative amount based on a forecast of the field and next day's growth.
+1. **Choose a plot with a workable social and resource position.** Prefer plots with fewer residents showing repeated, well-supported resource overuse, then lower crowding and stronger average stewardship evidence.
+2. **Share harvest access by need, with stewardship as a tie-breaker.** Rank residents with less food first. For residents with the same food balance, prefer stronger stewardship evidence, then use agent ID. Ask for a conservative amount based on a forecast of the field and next day's growth.
 3. **Create local institutions when useful.** FRED agents sometimes sponsor founding and policy motions. A proposal is not repeated while the same motion is already pending. Enough residents must vote for founding and cover the mind cost.
 4. **Use elected roles to coordinate.** A Trade representative pools donations and sends gifts, prioritising plots that need aid after blight. A Justice representative reviews recorded breaches and can apply graduated sanctions.
-5. **Update private experience at day close.** Public actions change trust estimates, field forecasts, remembered office holders, breach records and responses to failed ballots. Trust gradually fades at month end.
+5. **Update private experience at day close.** Public actions update separate estimates of stewardship, provision, Trade performance and Justice performance, alongside field forecasts, remembered office holders, breach records and responses to failed ballots. Reputation evidence gradually fades over game time.
 6. **Protect survival under severe shortage.** When evidence suggests a plot is collapsing through over-harvest, FRED stores enough food for its own remaining days. This fallback is conditional, not the cooperative target.
 
 ## What FRED does by phase
 
 | Game phase | FRED's policy | Main code |
 | --- | --- | --- |
-| Placement | Minimise the number of residents below the low-trust threshold, then favour lower crowding and higher average trust. | [`placement.go`](placement.go) |
-| Harvest order | If the plot uses ranked harvest, order residents by trust, then available food, then ID. | [`harvest.go`](harvest.go) |
+| Placement | Minimise the number of residents with a strongly negative stewardship estimate, then favour lower crowding and higher average stewardship. | [`placement.go`](placement.go) |
+| Harvest order | If the plot uses ranked harvest, order residents by current food balance first, then stewardship estimate, then ID. | [`harvest.go`](harvest.go) |
 | Harvest | Use an adaptive request based on field stock, growth, plot capacity, the active quota and stored food. Observe an emergency fallback on a doomed field. | [`harvest.go`](harvest.go) |
 | Founding and proposals | When there is time, sponsor government, Trade and Justice appointments, a local quota, ranked harvest, and restoration of the default vote threshold if another rule raised it. | [`governance.go`](governance.go) |
 | Voting | Vote on preferred candidates and policies. Prioritise founding, dissolution, Trade, quota and other institutional ballots; spend scarce mind and tokens in that order. Add voters after a backed ballot fails, then scale participation back after success. | [`voting.go`](voting.go), [`governance.go`](governance.go) |
 | Transfers | Residents donate surplus to their local Trade holder. Trade sends relief to blighted plots, or may make a small local gift to a hungry resident. If a FRED resident would still die after eating all their food, it first offers the carrots to its local Trade holder, then divides expected overflow among up to three of the most trusted local residents with nonnegative trust. Justice submits evidence-backed orders. | [`trade.go`](trade.go), [`justice.go`](justice.go) |
 | Eating | Reserve an ordinary meal, manage personal stores and avoid eating pooled donations. Free mind is used for thinking. | [`trade.go`](trade.go), [`governance.go`](governance.go) |
-| Day close and month end | Read public action receipts, assess compliance and outcomes, update trust and field memory, and apply monthly trust forgiveness. | [`day_close.go`](day_close.go), [`evidence.go`](evidence.go), [`trust.go`](trust.go), [`memory.go`](memory.go) |
+| Day close and month end | Read public action receipts, assess compliance and outcomes, update reputations and field memory, and decay old evidence over time. | [`day_close.go`](day_close.go), [`evidence.go`](evidence.go), [`trust.go`](trust.go), [`memory.go`](memory.go) |
 
 All FRED residents run the same policy, but each resident has its own JSON memory. A deterministic random draw decides which residents act as the day's proposal clerks or extra voters. This spreads mind costs across a large team instead of having every copy submit every motion.
 
@@ -48,15 +48,30 @@ The proposals and ballots connect to **P2-L4 Computational Social Choice** and t
 
 The policy is intentionally selective about mind expenditure. Every accepted Yes or No vote costs mind, so FRED abstains when a motion does not need its support or opposition. When a FRED-backed motion fails, more team members join key ballots on the next attempt. This is a heuristic for overcoming coordination failure, not a claim that majority or token voting always finds the best decision. The knowledge-management lectures also warn that aggregating individual judgements can create inconsistent outcomes; FRED does not solve that broader problem.
 
-### Monitoring, trust and social relations
+### Monitoring, reputation and social relations
 
-The agent uses public action receipts as evidence. **P3-L08 Social Relations** and **P3-L09 Knowledge Management** provide useful lenses for this memory: the code stores dyadic trust estimates and uses them when choosing plots, harvest order, nominees and gifts. Trust rises for observed contributions such as pledges, quota compliance and successful relief; it falls for breaches, skipped relief, misuse of donations and some vote disagreements. Scores are bounded, and month-end forgiveness multiplies them by 0.8.
+The agent uses public action receipts as evidence. **P3-L08 Social Relations** and **P3-L09 Knowledge Management** are useful lenses for this design: FRED estimates how reliably an individual behaves in particular situations, rather than assigning one score for their overall character. Each resident stores four estimates for each observed agent:
 
-This is a compact reputation heuristic, not a model of human belief, friendship or social networks. In particular, agreement with FRED's own vote slightly affects trust, so the score can reward alignment as well as helpful behaviour. The trust values should be interpreted as policy signals used by the agent, not as objective measures of character.
+- **Stewardship:** whether someone avoids unnecessary harvesting when the field is under pressure.
+- **Provision:** whether someone makes observable contributions, such as a founding pledge, donation or gift.
+- **Trade performance:** whether a Trade holder delivers useful relief or misuses pooled food.
+- **Justice performance:** whether a Justice holder applies the expected graduated sanction and responds to actionable cases.
+
+Each estimate keeps positive and negative evidence separate, applies a neutral prior, and stores an uncertainty-shrunk score. Unknown residents therefore begin neutral. Evidence is weighted by its strength, capped per category per day, and decays with a 60-day half-life. Stewardship uses a 2.5-unit prior because it is observed regularly; Provision, Trade and Justice use four-unit priors because their evidence is less frequent. Accumulated evidence is capped so new conduct can still change an old assessment.
+
+For a category with prior weight `p`, positive evidence `P` and negative evidence `N`, the estimate is `(P - N) / (p + P + N)`. A single full-strength stewardship event therefore moves an unknown resident to `+0.286` or `-0.286`; in the less frequently observed categories, one full-strength event moves the estimate to `+0.200` or `-0.200`. Daily signals in each category are combined and clamped to `[-1, +1]`, so repeated same-day events cannot add more than one evidence unit in either direction. At most eight evidence units are retained per category, with older evidence scaled down proportionally when the cap is reached.
+
+Older saved agent memories contain a single mixed trust score. FRED ignores that legacy value and starts the new, separate estimates at neutral because the old score combined behaviour with vote agreement and cannot be cleanly converted.
+
+Harvest order puts current food balance ahead of stewardship. FRED uses stewardship only to distinguish residents with the same current balance. It no longer gives itself a fixed ranking bonus. Harvest above immediate meal need counts against stewardship, with a larger penalty when field stock is low; the quota-breach label by itself is not treated as proof of selfishness. An unavoidable meal does not count against a resident. The final two days of a month are excluded from this stewardship judgement because the resource reset changes the incentives.
+
+Vote agreement no longer changes reputation. Disagreement is not evidence of poor resource stewardship or office performance. A delivered gift counts as provision; effective relief also informs the Trade-specific estimate in proportion to the share of the rescue need it met. Suspected misuse of donated food receives reduced weight because individual carrots are fungible. A missed sanction affects Justice reputation only when an actionable case remained unqueued while a Justice holder was in office; the agent does not separately model that holder's available mind. A sitting Justice holder is considered for replacement only after at least 1.0 accumulated negative Justice evidence (for example, two missed cases at `-0.5` each), preventing one weak or ambiguous event from triggering turnover. Trade misuse retains its separate gate of at least 1.0 negative evidence and a Trade score of `-0.20` or lower.
+
+These are task-specific predictions from observable behaviour, not claims about hidden intentions. Reputation influences plot choice, tie-breaking among equally food-poor residents, office appointments and the choice among similarly needy local gift recipients. Sanctions still depend on public breach evidence and the rules, rather than on someone's general reputation.
 
 ### Dispute resolution and computational justice
 
-**P2-L5 Alternative Dispute Resolution** and **P3-L7 Computational Justice** distinguish responding to a breach from distributing resources fairly. FRED's Justice role uses recorded evidence and a graduated response: a first offence or a breach while the resident's store was empty receives a warning; repeated offences can move to last place in the harvest queue and then a fine. Justice is also assessed for missed sanctions, while fining an empty-store resident reduces trust in the office holder.
+**P2-L5 Alternative Dispute Resolution** and **P3-L7 Computational Justice** distinguish responding to a breach from distributing resources fairly. FRED's Justice role uses recorded evidence and a graduated response: a first offence or a breach while the resident's store was empty receives a warning; repeated offences can move to last place in the harvest queue and then a fine. Justice performance is assessed for proportionate sanctions and missed actionable cases, while fining an empty-store resident lowers the office holder's Justice-specific estimate.
 
 That distinction matters. FRED does not sanction every excess harvest automatically: the code preserves an emergency exception for a resident who lacks enough food for an ordinary meal. The agent is trying to balance compliance with need and proportionality, but its evidence and thresholds are simplified. Sanctions depend on a government and an elected Justice holder being in place.
 
@@ -75,9 +90,9 @@ These are partial correspondences, not a claim that FRED meets all of Ostrom's p
 ## Design choices and trade-offs
 
 - **Need and sustainability:** ordinary harvesting follows a field forecast and a changing quota; it is not a guarantee that the plot will remain viable if other residents take more.
-- **Need versus equal treatment:** harvest priority uses trust and current food balance rather than a pure equal-share allocation. This may help residents who are short of food, but it is not a neutral fairness rule.
+- **Need and stewardship:** residents with lower food go first. Stewardship can decide priority among equal food balances, which rewards sustainable conduct without placing reputation ahead of immediate need.
 - **Cooperation versus self-preservation:** the doomed-field fallback stores food for the individual and stops ordinary residents from donating that day. An elected Trade holder can still route stored surplus. This can protect FRED residents while weakening collective recovery.
-- **Trust versus dissent:** vote disagreement can lower trust slightly. That may help coordinate a consistent team policy, but it risks treating legitimate dissent as a negative signal.
+- **Reputation uncertainty:** early scores are intentionally close to neutral; this reduces snap judgements and means role selection may rely on weak evidence early in a run.
 - **Efficiency versus participation cost:** probabilistic clerks limit proposal costs; ballot failure brings more voters in. Some ballots may still fail or take several days.
 - **Relief versus local reserves:** Trade sends only surplus after reserving a meal and a small personal store. The amount of aid therefore depends on local abundance and representative capacity.
 

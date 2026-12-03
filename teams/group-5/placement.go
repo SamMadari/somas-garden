@@ -7,14 +7,14 @@ import (
 )
 
 const (
-	crowdingTie = 0.1
-	avoidTrust  = -0.5
+	crowdingTie      = 0.1
+	avoidStewardship = -0.3
 )
 
 func (m *memory) placement(v View) int {
 	type option struct {
-		id, avoided     int
-		crowding, trust float64
+		id, avoided           int
+		crowding, stewardship float64
 	}
 	options := make([]option, 0, len(v.Plots))
 	fewest := math.MaxInt
@@ -24,12 +24,13 @@ func (m *memory) placement(v View) int {
 			crowding: float64(len(p.Residents)*v.Settings.CapacityPerAgent) / float64(max(1, p.Capacity)),
 		}
 		for _, id := range p.Residents {
-			o.trust += m.trust(id)
-			if m.trust(id) <= avoidTrust {
+			score := m.reputationScore(id, reputationStewardship, v.AbsoluteDay)
+			o.stewardship += score
+			if score <= avoidStewardship {
 				o.avoided++
 			}
 		}
-		o.trust /= float64(max(1, len(p.Residents)))
+		o.stewardship /= float64(max(1, len(p.Residents)))
 		fewest = min(fewest, o.avoided)
 		options = append(options, o)
 	}
@@ -39,11 +40,11 @@ func (m *memory) placement(v View) int {
 			least = min(least, o.crowding)
 		}
 	}
-	best, bestTrust := -1, math.Inf(-1)
+	best, bestStewardship := -1, math.Inf(-1)
 	for _, o := range options {
 		if o.avoided == fewest && o.crowding <= least+crowdingTie+1e-9 &&
-			(o.trust > bestTrust || (o.trust == bestTrust && (best < 0 || o.id < best))) {
-			best, bestTrust = o.id, o.trust
+			(o.stewardship > bestStewardship || (o.stewardship == bestStewardship && (best < 0 || o.id < best))) {
+			best, bestStewardship = o.id, o.stewardship
 		}
 	}
 	return best

@@ -76,11 +76,6 @@ func (m *memory) eat(v View) int {
 	return min(food, meal)
 }
 
-func (m *memory) misusedTradeOffice(id int) bool {
-	record := m.Trade[id]
-	return record.AteDonations && !record.SentRelief
-}
-
 func (m *memory) tradeTransfers(v View) Action {
 	if m.wouldDieAfterEating(v) {
 		return m.endOfLifeTransfers(v)
@@ -254,7 +249,8 @@ func (m *memory) localGift(v View, spare int) *Offer {
 	best := -1
 	for _, id := range v.Plots[v.Self.Plot].Residents {
 		meal, known := lastMeal[id]
-		if id != v.Self.ID && known && meal < v.Settings.DailyFood && balances[id] == 0 && m.moreTrusted(id, best) {
+		if id != v.Self.ID && known && meal < v.Settings.DailyFood && balances[id] == 0 &&
+			m.moreReliable(id, best, reputationProvision, v.AbsoluteDay) {
 			best = id
 		}
 	}

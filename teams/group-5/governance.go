@@ -70,11 +70,15 @@ func pledge(v View) float64 {
 func (m *memory) nominate(v View, role string) int {
 	p := v.Plots[v.Self.Plot]
 	current := holder(p.Roles, role)
+	kind := reputationTrade
+	if role == "justice" {
+		kind = reputationJustice
+	}
 	if current >= 0 {
 		if role == "trade" && !m.misusedTradeOffice(current) {
 			return -1
 		}
-		if role == "justice" && m.trust(current) >= 0 {
+		if role == "justice" && !m.underperformedJusticeOffice(current) {
 			return -1
 		}
 	}
@@ -83,17 +87,18 @@ func (m *memory) nominate(v View, role string) int {
 		if id == v.Self.ID || id == current {
 			continue
 		}
-		if (role == "justice" || current >= 0) && m.trust(id) < 0 {
+		score := m.reputationScore(id, kind, v.AbsoluteDay)
+		if score < 0 && (role == "justice" || role == "trade" || current >= 0) {
 			continue
 		}
-		if current >= 0 && m.trust(id) <= m.trust(current) {
+		if current >= 0 && !m.moreSuitable(id, current, kind, v.AbsoluteDay) {
 			continue
 		}
 		if role == "justice" && id == holder(p.Roles, "trade") {
 			backup = id
 			continue
 		}
-		if m.moreTrusted(id, best) {
+		if m.moreSuitable(id, best, kind, v.AbsoluteDay) {
 			best = id
 		}
 	}
