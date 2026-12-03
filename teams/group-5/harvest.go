@@ -80,7 +80,7 @@ func needPerResident(v View) float64 {
 func nextQuota(v View, capacity, residents, stock, activeQuota, privateQuota int) int {
 	need := v.Settings.DailyFood
 	growth := 1 + float64(v.Settings.DailyGrowthPercent)/100
-	forecast := float64(min(capacity, stock+stock*v.Settings.DailyGrowthPercent/100))
+	forecast := min(float64(capacity), float64(stock)*(1+float64(v.Settings.DailyGrowthPercent)/100))
 	needLine := needPerResident(v)
 	safeLine := needLine + float64(max(0, need-1))
 	highLine := math.Ceil(float64(need+1) + safeLine/growth - 1e-9)

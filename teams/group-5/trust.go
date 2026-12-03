@@ -7,7 +7,8 @@ import (
 )
 
 const (
-	forgiveness = 0.8
+	forgiveness         = 0.8
+	dailyTrustRetention = 0.98
 )
 
 const (
@@ -18,8 +19,8 @@ const (
 	trustForProperSanction   = 0.05
 	trustForFiningEmptyStore = -0.20
 	trustForMissedSanction   = -0.05
-	trustForVoteAgreement    = 0.02
-	trustForQuotaCompliance  = 0.02
+	trustForVoteAgreement    = 0.005
+	trustForQuotaCompliance  = 0.005
 	trustForQuotaBreach      = -0.20
 	trustPerExtraCarrot      = -0.05
 )

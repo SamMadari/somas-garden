@@ -3,6 +3,7 @@
 package main
 
 import (
+	"math"
 	"slices"
 	"sort"
 )
@@ -65,6 +66,15 @@ func policyVote(v View, in Proposal, desiredQuota int, quotaBallot bool) string 
 	rule := in.Rule
 	switch in.Key {
 	case "quota":
+		currentQuota := quota(v.Plots[v.Self.Plot].Rules["quota"])
+		if currentQuota < 0 {
+			currentQuota = v.Settings.DailyFood + 2
+		}
+		delta := int(rule.Amount) - currentQuota
+		if rule.Mode == "limited" && delta >= -1 && delta <= 1 {
+			// Do not spend mind switching between nearby quota values.
+			return ""
+		}
 		if rule.Mode == "limited" && rule.Amount == float64(desiredQuota) {
 			return "yes"
 		}
@@ -178,6 +188,72 @@ func (m *memory) voting(v View) []VoteChoice {
 	return allocateVotes(v, choices)
 }
 
+// additionalYesVotesNeeded estimates how many more affirmative votes are
+// needed to beat the currently visible No tally, or the stored tally from a
+// failed attempt. Ballot decisions are simultaneous, so it cannot include
+// votes cast in the current phase.
+func (m *memory) additionalYesVotesNeeded(v View) int {
+	if v.Self.Plot < 0 || v.Self.Plot >= len(v.Plots) {
+		return 0
+	}
+	candidates := m.preferredCandidates(v)
+	desiredQuota := m.localQuota(v)
+	quotaBallot := false
+	for _, b := range v.Proposals {
+		if b.Status == "open" && b.Plot == v.Self.Plot && b.Input.Kind == "policy" &&
+			b.Input.Key == "quota" && b.Input.Rule.Mode == "limited" && b.Input.Rule.Amount == float64(desiredQuota) {
+			quotaBallot = true
+		}
+	}
+	needed := 0
+	for _, b := range v.Proposals {
+		if b.Status != "open" || b.Plot != v.Self.Plot {
+			continue
+		}
+		choice := m.ballotVote(v, b.Input, candidates, desiredQuota, quotaBallot)
+		if choice != "yes" || !keyBallot(b.Input, choice) {
+			continue
+		}
+		needed = max(needed, requiredYesVotes(v, b))
+		if target := m.VoteNeed[contest(b.Input)]; target > b.Yes {
+			needed = max(needed, target-b.Yes)
+		}
+	}
+	return needed
+}
+
+func requiredYesVotes(v View, b Proposal) int {
+	fraction := 0.5
+	if b.TallyBasis == "tokens" {
+		fraction = b.Fraction
+	} else if b.Input.Kind == "policy" || b.Input.Kind == "repeal" {
+		fraction = v.Settings.RuleFraction
+		if v.Self.Plot >= 0 && v.Self.Plot < len(v.Plots) {
+			if threshold, ok := v.Plots[v.Self.Plot].Rules["threshold"]; ok {
+				fraction = threshold.Amount
+			}
+		}
+	}
+	switch {
+	case fraction >= 1:
+		if b.No == 0 && b.Yes == 0 {
+			return 1
+		}
+		if b.No > 0 && v.Self.Plot >= 0 && v.Self.Plot < len(v.Plots) {
+			return len(v.Plots[v.Self.Plot].Residents)
+		}
+		return 0
+	case fraction <= 0:
+		if b.Yes == 0 {
+			return 1
+		}
+		return 0
+	default:
+		total := int(math.Floor(float64(b.No)*fraction/(1-fraction))) + 1
+		return max(0, total-b.Yes)
+	}
+}
+
 func contest(in Proposal) string {
 	switch in.Kind {
 	case "elect", "revoke":
@@ -241,6 +317,9 @@ func (m *memory) reviewOwnBallots(v View) {
 	if m.Escalate == nil {
 		m.Escalate = map[int]int{}
 	}
+	if m.VoteNeed == nil {
+		m.VoteNeed = map[string]int{}
+	}
 	ours, lost := 0, 0
 	for _, b := range v.Proposals {
 		if b.Plot != plot || b.Closes != v.AbsoluteDay {
@@ -256,6 +335,9 @@ func (m *memory) reviewOwnBallots(v View) {
 			if b.No > 0 || b.Status != "failed" || b.Total == 0 {
 				lost++
 			}
+			m.VoteNeed[contest(b.Input)] = max(m.VoteNeed[contest(b.Input)], b.Yes+requiredYesVotes(v, *b))
+		case "passed", "activated":
+			delete(m.VoteNeed, contest(b.Input))
 		}
 	}
 	switch {
