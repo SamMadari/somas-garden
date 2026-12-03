@@ -6,27 +6,27 @@ This guide explains what the Group 5 agent does and how its design connects to t
 
 ## The strategy in one pass
 
-1. **Choose a plot with a workable social and resource position.** Avoid groups with several residents whose learned trust is very low; among the remaining plots, prefer less crowding and a more trusted population.
+1. **Choose a plot with a workable social and resource position.** Estimate final load from current placements and the remaining population, using last month's plot distribution when available. Prefer plots projected to stay within sustainable yield; then consider low-trust residents, crowding and average trust.
 2. **Share harvest access by need and trust.** Rank residents with higher trust first. Break ties by current food balance, then agent ID. Ask for a conservative amount based on a forecast of the field and next day's growth.
-3. **Create local institutions when useful.** FRED agents sometimes sponsor founding and policy motions. A proposal is not repeated while the same motion is already pending. Enough residents must vote for founding and cover the mind cost.
+3. **Create local institutions when useful.** FRED agents sometimes sponsor founding and policy motions. Quota changes use a tolerance band and a persistence check to avoid repeatedly overturning nearby values. A proposal is not repeated while the same motion is already pending.
 4. **Use elected roles to coordinate.** A Trade representative pools donations and sends gifts, prioritising plots that need aid after blight. A Justice representative reviews recorded breaches and can apply graduated sanctions.
-5. **Update private experience at day close.** Public actions change trust estimates, field forecasts, remembered office holders, breach records and responses to failed ballots. Trust gradually fades at month end.
+5. **Update private experience at day close.** Public actions change trust estimates, field forecasts, remembered office holders, breach records and responses to failed ballots. Trust fades daily and receives additional month-end forgiveness.
 6. **Protect survival under severe shortage.** When evidence suggests a plot is collapsing through over-harvest, FRED stores enough food for its own remaining days. This fallback is conditional, not the cooperative target.
 
 ## What FRED does by phase
 
 | Game phase | FRED's policy | Main code |
 | --- | --- | --- |
-| Placement | Minimise the number of residents below the low-trust threshold, then favour lower crowding and higher average trust. | [`placement.go`](placement.go) |
+| Placement | Project final resident load from current placements and the remaining population. Prefer plots within sustainable yield; use the previous month's resident distribution to anticipate repeated crowding, then consider trust and crowding. | [`placement.go`](placement.go) |
 | Harvest order | If the plot uses ranked harvest, order residents by trust, then available food, then ID. | [`harvest.go`](harvest.go) |
 | Harvest | Use an adaptive request based on field stock, growth, plot capacity, the active quota and stored food. Observe an emergency fallback on a doomed field. | [`harvest.go`](harvest.go) |
-| Founding and proposals | When there is time, sponsor government, Trade and Justice appointments, a local quota, ranked harvest, and restoration of the default vote threshold if another rule raised it. | [`governance.go`](governance.go) |
-| Voting | Vote on preferred candidates and policies. Prioritise founding, dissolution, Trade, quota and other institutional ballots; spend scarce mind and tokens in that order. Add voters after a backed ballot fails, then scale participation back after success. | [`voting.go`](voting.go), [`governance.go`](governance.go) |
+| Founding and proposals | Sponsor government, Trade and Justice appointments, ranked harvest, and restoration of an unusually high vote threshold. Propose quota changes only when the forecast is at least two carrots away from the active/default level; a two-carrot change must persist across two daily forecasts, while a larger gap can act immediately. | [`governance.go`](governance.go) |
+| Voting | Vote on preferred candidates and policies. One expected clerk handles routine ballots; after a backed ballot fails, helper turnout scales with the yes-vote deficit from the failed tally and the failure count. One-carrot quota alternatives are inside FRED's tolerance band and do not receive opposition votes. | [`voting.go`](voting.go), [`governance.go`](governance.go) |
 | Transfers | Residents donate surplus to their local Trade holder. Trade sends relief to blighted plots, or may make a small local gift to a hungry resident. If a FRED resident would still die after eating all their food, it first offers the carrots to its local Trade holder, then divides expected overflow among up to three of the most trusted local residents with nonnegative trust. Justice submits evidence-backed orders. | [`trade.go`](trade.go), [`justice.go`](justice.go) |
 | Eating | Reserve an ordinary meal, manage personal stores and avoid eating pooled donations. Free mind is used for thinking. | [`trade.go`](trade.go), [`governance.go`](governance.go) |
 | Day close and month end | Read public action receipts, assess compliance and outcomes, update trust and field memory, and apply monthly trust forgiveness. | [`day_close.go`](day_close.go), [`evidence.go`](evidence.go), [`trust.go`](trust.go), [`memory.go`](memory.go) |
 
-All FRED residents run the same policy, but each resident has its own JSON memory. A deterministic random draw decides which residents act as the day's proposal clerks or extra voters. This spreads mind costs across a large team instead of having every copy submit every motion.
+All FRED residents run the same policy, but each resident has its own JSON memory. A deterministic random draw decides which residents act as the day's proposal clerks or extra voters. When a backed ballot fails, each FRED resident records the yes-vote deficit and uses it to raise the expected helper count on the next attempt. All votes in a phase are submitted simultaneously, so an agent cannot react to another FRED resident's vote from that same phase; participation adjusts on later attempts.
 
 ## How the strategy relates to the modules
 
@@ -36,23 +36,29 @@ The carrots are a **common-pool resource**: residents can access the same field,
 
 FRED's normal harvest policy responds with a forecast rather than a fixed “always take the maximum” rule. `nextQuota` estimates post-harvest stock and expected regrowth, and `harvest` respects the active quota except when an immediate meal shortfall justifies a limited breach. When the field is already below the need line and yesterday's harvest indicates continued overuse, `doomedField` switches to self-protection. That fallback makes the tension explicit: cooperation is valuable while it can preserve the commons, but an individual cannot assume that others will cooperate once collapse is underway.
 
+The 40-game emergent-behaviour study found a carrying-capacity cliff: plots above sustainable load collapsed quickly, and a high-population plot attracted repeated returns. FRED cannot see team labels, so placement estimates future load from current assignments and the remaining population. After the first month, it uses each plot's previous resident peak to estimate where later placements are likely to go. The estimate is a forecast, not a guarantee: other strategies can change their choices, and one team can still push a plot past its sustainable yield.
+
 ### Institutions, rules and self-organisation
 
 **P1-L1 Autonomous Agents & Multi-Agent Systems** introduces institutionalised power: an action by an authorised role can change an institutionally recognised state. In FRED, residents propose and vote; elected Trade and Justice holders have powers that ordinary residents do not have. **P1-L2 Autonomic & Self-Organising Systems** and **P2-L6** connect to the strategy's attempt to adjust plot rules in response to changing resource conditions.
 
-FRED can propose a limited harvest quota based on its stock forecast, elect or replace role holders, restore ranked harvesting, and undo an unusually high rule-change threshold. This is a small self-organisation loop: observe conditions, propose a rule or role change through the available procedure, then update memory from the outcome. It does not autonomously rewrite rules outside the game's ballot process.
+FRED can propose a limited harvest quota when its forecast differs materially and persistently from the active rule, elect or replace role holders, restore ranked harvesting, and undo an unusually high rule-change threshold. A one-carrot difference is treated as acceptable, which reduces quota limit cycles when another team consistently prefers a nearby value. This is a small self-organisation loop: observe conditions, propose a rule or role change through the available procedure, then update memory from the outcome. Quotas remain advisory; they cannot prevent determined over-harvesting. It does not autonomously rewrite rules outside the game's ballot process.
+
+This buffer responds to the study's observed 3↔4 quota cycle between FRED and a team that repeatedly preferred 4, plus a 2↔3 cycle in all-FRED plots. Those repeated motions spent political mind without establishing a stable rule. The updated forecast also keeps growth arithmetic in floating point so integer truncation does not discard fractional regrowth before the quota comparison.
 
 ### Collective choice and voting
 
-The proposals and ballots connect to **P2-L4 Computational Social Choice** and the collective-choice arrangements discussed in **P2-L6**. FRED uses ranked orders for harvest and token-weighted votes for institutions. Its randomised clerk and escalation mechanisms are practical coordination choices for a team whose members do not have a shared-team label in their observations.
+The proposals and ballots connect to **P2-L4 Computational Social Choice** and the collective-choice arrangements discussed in **P2-L6**. FRED uses ranked orders for harvest and token-weighted votes for institutions. Its randomized voter selection estimates the affirmative votes still needed and allocates a limited expected number of helpers; a failed ballot raises that expected turnout. This is a practical response to the mind cost of participation, not a guarantee of passage or a claim that abstention is always optimal.
 
 The policy is intentionally selective about mind expenditure. Every accepted Yes or No vote costs mind, so FRED abstains when a motion does not need its support or opposition. When a FRED-backed motion fails, more team members join key ballots on the next attempt. This is a heuristic for overcoming coordination failure, not a claim that majority or token voting always finds the best decision. The knowledge-management lectures also warn that aggregating individual judgements can create inconsistent outcomes; FRED does not solve that broader problem.
 
+The previous simulation showed that quota churn also made other teams spend more mind on ballots. FRED now remembers the yes-vote shortfall from its last failed ballot and uses a deterministic random draw to select an expected number of helpers for the next attempt. Because all residents' decisions in a voting phase are simultaneous, the helper group cannot adapt to votes cast in that same phase; it adjusts after observing a failed tally.
+
 ### Monitoring, trust and social relations
 
-The agent uses public action receipts as evidence. **P3-L08 Social Relations** and **P3-L09 Knowledge Management** provide useful lenses for this memory: the code stores dyadic trust estimates and uses them when choosing plots, harvest order, nominees and gifts. Trust rises for observed contributions such as pledges, quota compliance and successful relief; it falls for breaches, skipped relief, misuse of donations and some vote disagreements. Scores are bounded, and month-end forgiveness multiplies them by 0.8.
+The agent uses public action receipts as evidence. **P3-L08 Social Relations** and **P3-L09 Knowledge Management** provide useful lenses for this memory: the code stores dyadic trust estimates and uses them when choosing plots, harvest order, nominees and gifts. Trust rises for observed contributions such as pledges, quota compliance and successful relief; it falls for breaches, skipped relief, misuse of donations and disagreement with FRED's votes. Quota compliance now adds `+0.005` rather than `+0.02`, vote agreement adds `+0.005` or `-0.005`, and each known score retains 98% of its value per game day before that day's evidence is applied. Month-end forgiveness multiplies remaining scores by `0.8`. This gives recent evidence more influence and reduces long-run drift toward the score limits.
 
-This is a compact reputation heuristic, not a model of human belief, friendship or social networks. In particular, agreement with FRED's own vote slightly affects trust, so the score can reward alignment as well as helpful behaviour. The trust values should be interpreted as policy signals used by the agent, not as objective measures of character.
+This is a compact reputation heuristic, not a model of human belief, friendship or social networks. Agreement with FRED's own vote still affects trust slightly, so the score can reward alignment as well as helpful behaviour; that signal is deliberately small and decays over time. The trust values should be interpreted as policy signals used by the agent, not as objective measures of character.
 
 ### Dispute resolution and computational justice
 
@@ -68,7 +74,7 @@ The clearest connections to **P2-L6 Ostrom Institution Theory**, **P3-L7 Computa
 - **Monitoring:** the agent reads a public record of harvests, donations, gifts and sanctions.
 - **Graduated sanctions:** Justice can escalate responses to repeated breaches.
 - **Conflict resolution and cooperation across plots:** elected Trade representatives route relief to a plot with blight.
-- **Adaptation:** quotas respond to stock and expected regrowth; failed ballots change how many FRED residents participate next time.
+- **Adaptation:** quota hysteresis responds to sustained stock forecasts while avoiding small rule oscillations; failed ballots change how many FRED residents participate next time.
 
 These are partial correspondences, not a claim that FRED meets all of Ostrom's principles. It does not establish fully negotiated boundaries, locally crafted rules with all affected residents, independent monitoring, low-cost conflict-resolution forums, or recognition by external authorities. Trade and Justice are code-level roles within the simulator, not real-world institutions.
 
@@ -78,7 +84,8 @@ These are partial correspondences, not a claim that FRED meets all of Ostrom's p
 - **Need versus equal treatment:** harvest priority uses trust and current food balance rather than a pure equal-share allocation. This may help residents who are short of food, but it is not a neutral fairness rule.
 - **Cooperation versus self-preservation:** the doomed-field fallback stores food for the individual and stops ordinary residents from donating that day. An elected Trade holder can still route stored surplus. This can protect FRED residents while weakening collective recovery.
 - **Trust versus dissent:** vote disagreement can lower trust slightly. That may help coordinate a consistent team policy, but it risks treating legitimate dissent as a negative signal.
-- **Efficiency versus participation cost:** probabilistic clerks limit proposal costs; ballot failure brings more voters in. Some ballots may still fail or take several days.
+- **Efficiency versus participation cost:** probabilistic clerks and vote-deficit-based helpers limit expected proposal and voting costs; ballot failure brings more voters in on the next attempt. Some ballots may still fail or take several days.
+- **Local choice versus crowding:** FRED projects load from current placements, capacity and last month's plot popularity. This can avoid a plot that repeatedly attracts too many residents, but other teams can still change their placement patterns and overwhelm a field.
 - **Relief versus local reserves:** Trade sends only surplus after reserving a meal and a small personal store. The amount of aid therefore depends on local abundance and representative capacity.
 
 ## Code map

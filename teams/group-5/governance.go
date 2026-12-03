@@ -33,7 +33,13 @@ func (m *memory) clerk(v View) bool { return duty(v, clerksPerPlot) }
 // voter reports whether we join the vote on key ballots after failures.
 func (m *memory) voter(v View) bool {
 	e := m.Escalate[v.Self.Plot]
-	return e > 0 && duty(v, clerksPerPlot+2*float64(e))
+	if e <= 0 {
+		return false
+	}
+	// One clerk is already expected to vote. Helpers scale up to the yes-vote
+	// deficit learned from the last failed ballot, while escalation adds cover.
+	helperTarget := max(1+2*e, m.additionalYesVotesNeeded(v)-1)
+	return helperTarget > 0 && duty(v, float64(helperTarget))
 }
 
 func quota(rule Rule) int {
@@ -121,6 +127,31 @@ func (m *memory) localQuota(v View) int {
 		quota(p.Rules["quota"]), m.previousQuota(v, p.ID))
 }
 
+func (m *memory) quotaChangeReady(v View, target int) bool {
+	p := v.Plots[v.Self.Plot]
+	active := quota(p.Rules["quota"])
+	if active < 0 {
+		// Treat no quota like the game's ordinary high request when deciding
+		// whether FRED's forecast warrants creating a new limit.
+		active = v.Settings.DailyFood + 2
+	}
+	delta := target - active
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta < 2 {
+		return false
+	}
+	if delta >= 3 {
+		return true
+	}
+	if p.ID >= len(m.Plots) {
+		return false
+	}
+	previous := m.Plots[p.ID]
+	return previous.QuotaTargetSeen && previous.QuotaTarget == target && previous.QuotaTargetDays >= 2
+}
+
 func (m *memory) wantedProposals(v View) []Proposal {
 	days := remaining(v)
 	if days <= 0 {
@@ -148,7 +179,7 @@ func (m *memory) wantedProposals(v View) []Proposal {
 		add(Proposal{Kind: "elect", Key: "trade", Target: id})
 	}
 	q := m.localQuota(v)
-	if q != quota(p.Rules["quota"]) && (days > 1 || q == v.Settings.DailyFood+2) {
+	if q != quota(p.Rules["quota"]) && m.quotaChangeReady(v, q) && days > 1 {
 		add(Proposal{Kind: "policy", Key: "quota", Rule: Rule{Mode: "limited", Amount: float64(q)}})
 	}
 	if days >= 2 {
