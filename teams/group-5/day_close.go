@@ -21,12 +21,21 @@ func (m *memory) closeDay(v View) {
 	if m.Body == nil {
 		m.Body = map[int]float64{}
 	}
+	if len(m.PlotLoad) != len(v.Plots) {
+		m.PlotLoad = make([]int, len(v.Plots))
+	}
+	for _, p := range v.Plots {
+		m.PlotLoad[p.ID] = max(m.PlotLoad[p.ID], len(p.Residents))
+	}
 	m.reviewOwnBallots(v)
 	day := m.readDailyActions(v, morning)
 	recordVoteAgreement(v, day.trustChange)
 	m.reviewOpenBreaches(v, morning, day.trustChange)
 	m.closePlots(v, morning, day)
 
+	for id, trust := range m.Trust {
+		m.Trust[id] = trust * dailyTrustRetention
+	}
 	for id, change := range day.trustChange {
 		m.Trust[id] = min(1, max(-1, m.Trust[id]+change))
 	}
@@ -108,11 +117,25 @@ func (m *memory) closePlots(v View, morning []plotMemory, day dailyEvidence) {
 		// recover R. A failed field has no residents left to harvest tomorrow.
 		postHarvest := max(0, fieldStock(p.Stock)-day.planted[p.ID])
 		q := nextQuota(v, p.Capacity, n, postHarvest, old.Quota, old.Private)
+		quotaTargetDays := 1
+		if old.QuotaTargetSeen && old.QuotaTarget == q {
+			quotaTargetDays = old.QuotaTargetDays + 1
+		}
+		fieldDeclineDays := 0
+		if old.FieldStockSeen && postHarvest < old.FieldStock {
+			fieldDeclineDays = old.FieldDeclineDays + 1
+		}
 		m.Plots[p.ID] = plotMemory{
-			Private: q,
-			Quota:   quota(p.Rules["quota"]),
-			Trade:   holder(p.Roles, "trade"),
-			Justice: holder(p.Roles, "justice"),
+			Private:          q,
+			Quota:            quota(p.Rules["quota"]),
+			Trade:            holder(p.Roles, "trade"),
+			Justice:          holder(p.Roles, "justice"),
+			QuotaTarget:      q,
+			QuotaTargetDays:  quotaTargetDays,
+			FieldStock:       postHarvest,
+			FieldDeclineDays: fieldDeclineDays,
+			QuotaTargetSeen:  true,
+			FieldStockSeen:   true,
 		}
 	}
 }

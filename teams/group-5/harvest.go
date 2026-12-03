@@ -9,7 +9,10 @@ import (
 )
 
 const (
-	selfTrust = 0.5 // Trust we give ourselves when ranking the harvest order.
+	selfTrust                 = 0.5 // Trust we give ourselves when ranking the harvest order.
+	criticalSupplyDays        = 1
+	criticalReserveDays       = 2
+	sustainedDeclineThreshold = 2
 )
 
 func fieldStock(stock *int) int {
@@ -80,7 +83,7 @@ func needPerResident(v View) float64 {
 func nextQuota(v View, capacity, residents, stock, activeQuota, privateQuota int) int {
 	need := v.Settings.DailyFood
 	growth := 1 + float64(v.Settings.DailyGrowthPercent)/100
-	forecast := float64(min(capacity, stock+stock*v.Settings.DailyGrowthPercent/100))
+	forecast := min(float64(capacity), float64(stock)*(1+float64(v.Settings.DailyGrowthPercent)/100))
 	needLine := needPerResident(v)
 	safeLine := needLine + float64(max(0, need-1))
 	highLine := math.Ceil(float64(need+1) + safeLine/growth - 1e-9)
@@ -121,16 +124,18 @@ func (m *memory) harvest(v View) int {
 	if v.Day <= 2 {
 		request = earlyHarvest(v, p.Capacity, n)
 	}
-	if doomedField(v) {
-		// Restraint cannot save a field that others are stripping. Store
-		// enough to live as long as possible instead (section 5.3 comment:
-		// selfish before selfless).
-		m.Doomed = v.AbsoluteDay
+	if reserveDays := m.emergencyReserveDays(v); reserveDays > 0 {
+		// Use a short, rolling reserve rather than trying to store food for the
+		// rest of the month. Re-evaluate the field trend again tomorrow.
+		if reserveDays > 1 {
+			m.Doomed = v.AbsoluteDay
+		}
 		room := v.Settings.PersonalCapacity
 		if holder(p.Roles, "trade") == v.Self.ID {
 			room = v.Settings.RepresentativeCapacity
 		}
-		want := need*(remaining(v)+1) + int(math.Ceil(v.Settings.BodyCapacity-v.Self.Body))
+		bufferDays := min(reserveDays, remaining(v)+1)
+		want := need*bufferDays + int(math.Ceil(v.Settings.BodyCapacity-v.Self.Body))
 		return max(0, min(want-v.Self.Food, room-v.Self.Food, fieldStock(p.Stock)))
 	}
 	if float64(fieldStock(p.Stock)) < needPerResident(v)*float64(n) {
@@ -154,27 +159,22 @@ func (m *memory) harvest(v View) int {
 	return max(0, min(request, room-v.Self.Food, fieldStock(p.Stock)))
 }
 
-// doomedField reports a field below the need line (7n) that is falling
-// because residents over-harvest, rather than from a one-off blight. It also
-// covers any field too small to feed everyone for two days.
-func doomedField(v View) bool {
+// emergencyReserveDays escalates only when current supply is critical or the
+// field has been below its sustainable stock line while declining for several
+// closes. A low starting stock by itself is not evidence that the field is
+// doomed.
+func (m *memory) emergencyReserveDays(v View) int {
 	p := v.Plots[v.Self.Plot]
 	n := len(p.Residents)
 	stock := float64(fieldStock(p.Stock))
 	if n == 0 || v.Day <= 1 || stock >= needPerResident(v)*float64(n) {
-		return false
+		return 0
 	}
-	if stock < float64(2*v.Settings.DailyFood*n) {
-		return true
+	if stock < float64(criticalSupplyDays*v.Settings.DailyFood*n) {
+		return criticalReserveDays
 	}
-	if p.CropEvent == "blight" {
-		return false
+	if p.ID < len(m.Plots) && m.Plots[p.ID].FieldDeclineDays >= sustainedDeclineThreshold {
+		return 1
 	}
-	excess := 0
-	for _, e := range v.Actions {
-		if e.Kind == "harvest" && e.Plot == p.ID && e.AbsoluteDay == v.AbsoluteDay-1 {
-			excess += max(0, int(e.Amount)-v.Settings.DailyFood-1)
-		}
-	}
-	return excess >= n
+	return 0
 }

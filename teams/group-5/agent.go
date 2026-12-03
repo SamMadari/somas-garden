@@ -33,7 +33,11 @@ func Decide(v View) Action {
 		for id := range m.Trust {
 			m.Trust[id] *= forgiveness
 		}
-		m = memory{Trust: m.Trust}
+		lastPlotLoad := m.PlotLoad
+		if len(lastPlotLoad) == 0 {
+			lastPlotLoad = m.LastPlotLoad
+		}
+		m = memory{Trust: m.Trust, LastPlotLoad: lastPlotLoad}
 		return m.withMemory(Action{})
 	}
 
