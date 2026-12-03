@@ -3,6 +3,7 @@
 package main
 
 import (
+	"math"
 	"slices"
 )
 
@@ -21,12 +22,21 @@ func (m *memory) closeDay(v View) {
 	if m.Body == nil {
 		m.Body = map[int]float64{}
 	}
+	if len(m.PlotLoad) != len(v.Plots) {
+		m.PlotLoad = make([]int, len(v.Plots))
+	}
+	for _, p := range v.Plots {
+		m.PlotLoad[p.ID] = max(m.PlotLoad[p.ID], len(p.Residents))
+	}
 	m.reviewOwnBallots(v)
 	day := m.readDailyActions(v, morning)
 	recordVoteAgreement(v, day.trustChange)
 	m.reviewOpenBreaches(v, morning, day.trustChange)
 	m.closePlots(v, morning, day)
 
+	for id, trust := range m.Trust {
+		m.Trust[id] = trust * dailyTrustRetention
+	}
 	for id, change := range day.trustChange {
 		m.Trust[id] = min(1, max(-1, m.Trust[id]+change))
 	}
@@ -108,11 +118,42 @@ func (m *memory) closePlots(v View, morning []plotMemory, day dailyEvidence) {
 		// recover R. A failed field has no residents left to harvest tomorrow.
 		postHarvest := max(0, fieldStock(p.Stock)-day.planted[p.ID])
 		q := nextQuota(v, p.Capacity, n, postHarvest, old.Quota, old.Private)
+		quotaTargetDays := 1
+		if old.QuotaTargetSeen && old.QuotaTarget == q {
+			quotaTargetDays = old.QuotaTargetDays + 1
+		}
+		fieldHarvest, fieldShock := old.FieldHarvest, old.FieldShock
+		fieldFlowSeen := old.FieldFlowSeen
+		if old.FieldStockSeen {
+			observedHarvest := float64(day.harvestByPlot[p.ID])
+			// The stock delta includes growth and crop events minus harvesting.
+			// Add harvest back to estimate realized field production.
+			observedSupply := float64(postHarvest-old.FieldStock) + observedHarvest
+			theoreticalSupply := float64(old.FieldStock) * float64(v.Settings.DailyGrowthPercent) / 100
+			theoreticalSupply = math.Min(theoreticalSupply, float64(max(0, p.Capacity-old.FieldStock)))
+			shock := observedSupply - theoreticalSupply
+			if fieldFlowSeen {
+				fieldHarvest = 0.6*fieldHarvest + 0.4*observedHarvest
+				fieldShock = 0.6*fieldShock + 0.4*shock
+			} else {
+				fieldHarvest = observedHarvest
+				fieldShock = shock
+				fieldFlowSeen = true
+			}
+		}
 		m.Plots[p.ID] = plotMemory{
-			Private: q,
-			Quota:   quota(p.Rules["quota"]),
-			Trade:   holder(p.Roles, "trade"),
-			Justice: holder(p.Roles, "justice"),
+			Private:         q,
+			Quota:           quota(p.Rules["quota"]),
+			Trade:           holder(p.Roles, "trade"),
+			Justice:         holder(p.Roles, "justice"),
+			QuotaTarget:     q,
+			QuotaTargetDays: quotaTargetDays,
+			FieldStock:      postHarvest,
+			FieldHarvest:    fieldHarvest,
+			FieldShock:      fieldShock,
+			QuotaTargetSeen: true,
+			FieldStockSeen:  true,
+			FieldFlowSeen:   fieldFlowSeen,
 		}
 	}
 }
