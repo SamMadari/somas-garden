@@ -23,7 +23,7 @@ func (m *memory) placement(v View) int {
 		o := option{
 			id:       p.ID,
 			crowding: float64(len(p.Residents)*v.Settings.CapacityPerAgent) / float64(max(1, p.Capacity)),
-			load:     m.projectedPlotLoad(v, p),
+			load:     m.projectedPlotLoad(v, p.ID, p.Capacity, len(p.Residents)),
 		}
 		leastLoad = math.Min(leastLoad, o.load)
 		safeLoadExists = safeLoadExists || o.load <= 1
@@ -67,7 +67,7 @@ func (m *memory) placement(v View) int {
 // projectedPlotLoad estimates final demand using current placements plus the
 // plot's share of agents still to place. Last month's distribution supplies a
 // better share after the first month.
-func (m *memory) projectedPlotLoad(v View, p PlotView) float64 {
+func (m *memory) projectedPlotLoad(v View, plotID, capacity, residents int) float64 {
 	totalCapacity, placed := 0, 0
 	for _, plot := range v.Plots {
 		totalCapacity += plot.Capacity
@@ -78,11 +78,11 @@ func (m *memory) projectedPlotLoad(v View, p PlotView) float64 {
 	}
 	totalAgents := totalCapacity / max(1, v.Settings.CapacityPerAgent)
 	remainingAgents := max(0, totalAgents-placed)
-	share := float64(p.Capacity) / float64(totalCapacity)
-	if totalPrior := sumInts(m.LastPlotLoad); totalPrior > 0 && p.ID < len(m.LastPlotLoad) {
-		share = float64(m.LastPlotLoad[p.ID]) / float64(totalPrior)
+	share := float64(capacity) / float64(totalCapacity)
+	if totalPrior := sumInts(m.LastPlotLoad); totalPrior > 0 && plotID < len(m.LastPlotLoad) {
+		share = float64(m.LastPlotLoad[plotID]) / float64(totalPrior)
 	}
-	projectedResidents := float64(len(p.Residents)) + float64(remainingAgents)*share
+	projectedResidents := float64(residents) + float64(remainingAgents)*share
 	if v.Settings.DailyFood <= 0 {
 		return 0
 	}
@@ -93,7 +93,7 @@ func (m *memory) projectedPlotLoad(v View, p PlotView) float64 {
 		}
 		return 0
 	}
-	sustainableResidents := float64(p.Capacity) * growth / (100 + growth) / float64(max(1, v.Settings.DailyFood))
+	sustainableResidents := float64(capacity) * growth / (100 + growth) / float64(max(1, v.Settings.DailyFood))
 	return projectedResidents / sustainableResidents
 }
 

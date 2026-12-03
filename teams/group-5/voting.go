@@ -214,7 +214,7 @@ func (m *memory) additionalYesVotesNeeded(v View) int {
 		if choice != "yes" || !keyBallot(b.Input, choice) {
 			continue
 		}
-		needed = max(needed, requiredYesVotes(v, b))
+		needed = max(needed, requiredYesVotes(v, b.Yes, b.No, b.TallyBasis, b.Fraction, b.Input.Kind))
 		if target := m.VoteNeed[contest(b.Input)]; target > b.Yes {
 			needed = max(needed, target-b.Yes)
 		}
@@ -222,11 +222,11 @@ func (m *memory) additionalYesVotesNeeded(v View) int {
 	return needed
 }
 
-func requiredYesVotes(v View, b Proposal) int {
+func requiredYesVotes(v View, yes, no int, tallyBasis string, proposalFraction float64, kind string) int {
 	fraction := 0.5
-	if b.TallyBasis == "tokens" {
-		fraction = b.Fraction
-	} else if b.Input.Kind == "policy" || b.Input.Kind == "repeal" {
+	if tallyBasis == "tokens" {
+		fraction = proposalFraction
+	} else if kind == "policy" || kind == "repeal" {
 		fraction = v.Settings.RuleFraction
 		if v.Self.Plot >= 0 && v.Self.Plot < len(v.Plots) {
 			if threshold, ok := v.Plots[v.Self.Plot].Rules["threshold"]; ok {
@@ -236,21 +236,21 @@ func requiredYesVotes(v View, b Proposal) int {
 	}
 	switch {
 	case fraction >= 1:
-		if b.No == 0 && b.Yes == 0 {
+		if no == 0 && yes == 0 {
 			return 1
 		}
-		if b.No > 0 && v.Self.Plot >= 0 && v.Self.Plot < len(v.Plots) {
+		if no > 0 && v.Self.Plot >= 0 && v.Self.Plot < len(v.Plots) {
 			return len(v.Plots[v.Self.Plot].Residents)
 		}
 		return 0
 	case fraction <= 0:
-		if b.Yes == 0 {
+		if yes == 0 {
 			return 1
 		}
 		return 0
 	default:
-		total := int(math.Floor(float64(b.No)*fraction/(1-fraction))) + 1
-		return max(0, total-b.Yes)
+		total := int(math.Floor(float64(no)*fraction/(1-fraction))) + 1
+		return max(0, total-yes)
 	}
 }
 
@@ -335,7 +335,8 @@ func (m *memory) reviewOwnBallots(v View) {
 			if b.No > 0 || b.Status != "failed" || b.Total == 0 {
 				lost++
 			}
-			m.VoteNeed[contest(b.Input)] = max(m.VoteNeed[contest(b.Input)], b.Yes+requiredYesVotes(v, *b))
+			required := requiredYesVotes(v, b.Yes, b.No, b.TallyBasis, b.Fraction, b.Input.Kind)
+			m.VoteNeed[contest(b.Input)] = max(m.VoteNeed[contest(b.Input)], b.Yes+required)
 		case "passed", "activated":
 			delete(m.VoteNeed, contest(b.Input))
 		}
