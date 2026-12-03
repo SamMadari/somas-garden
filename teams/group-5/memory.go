@@ -9,9 +9,10 @@ import (
 type plotMemory struct {
 	Private, Quota, Trade, Justice int
 	QuotaTarget, QuotaTargetDays   int
-	FieldStock, FieldDeclineDays   int
+	FieldStock                     int
+	FieldHarvest, FieldShock       float64
 	QuotaTargetSeen                bool
-	FieldStockSeen                 bool
+	FieldStockSeen, FieldFlowSeen  bool
 }
 
 type tradeRecord struct {
@@ -35,7 +36,6 @@ type memory struct {
 	Body         map[int]float64     `json:"body,omitempty"`     // Only bodies below capacity.
 	Escalate     map[int]int         `json:"escalate,omitempty"` // Plot → extra voters after failed ballots.
 	VoteNeed     map[string]int      `json:"voteNeed,omitempty"` // Contest → yes tokens estimated from last failed tally.
-	Doomed       int                 `json:"doomed,omitempty"`   // Absolute day our field was judged collapsing.
 }
 
 func (m *memory) withMemory(a Action) Action {

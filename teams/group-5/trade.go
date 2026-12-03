@@ -60,13 +60,6 @@ func (m *memory) eat(v View) int {
 	switch {
 	case remaining(v) == 0:
 		return food
-	case m.Doomed == v.AbsoluteDay:
-		// Ration the hoard: no meal trick and no surplus eating.
-		meal = need
-		if v.Self.Body < v.Settings.BodyCapacity {
-			meal++
-		}
-		meal = max(meal, food-need*remaining(v))
 	case !trade && remaining(v) <= 2:
 		// Eat today's ordinary meal even if it uses tomorrow's reserve.
 		meal = max(meal, food-need)
@@ -98,7 +91,7 @@ func (m *memory) tradeTransfers(v View) Action {
 	if holdsTrade {
 		return Action{Gift: m.tradeGift(v, spare)}
 	}
-	if v.Day < 3 || remaining(v) <= 2 || m.misusedTradeOffice(representative) || m.Doomed == v.AbsoluteDay {
+	if v.Day < 3 || remaining(v) <= 2 || m.misusedTradeOffice(representative) {
 		return Action{}
 	}
 	return Action{Donate: min(spare, donationRoom(v, representative))}

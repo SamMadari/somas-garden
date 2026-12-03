@@ -18,6 +18,7 @@ type dailyEvidence struct {
 	blighted         map[int]bool
 	foodBeforeGifts  map[int]int
 	planted          []int
+	harvestByPlot    []int
 }
 
 func (m *memory) readDailyActions(v View, morning []plotMemory) dailyEvidence {
@@ -30,6 +31,7 @@ func (m *memory) readDailyActions(v View, morning []plotMemory) dailyEvidence {
 		blighted:         make(map[int]bool),
 		foodBeforeGifts:  make(map[int]int),
 		planted:          make([]int, len(v.Plots)),
+		harvestByPlot:    make([]int, len(v.Plots)),
 	}
 	latestGiftFrom, latestGiftTo := -1, -1
 	for _, e := range v.Actions {
@@ -54,6 +56,7 @@ func (m *memory) readDailyActions(v View, morning []plotMemory) dailyEvidence {
 			day.blighted[e.Plot] = true
 		case "harvest":
 			day.harvested[id] = int(e.Amount)
+			day.harvestByPlot[e.Plot] += int(e.Amount)
 		case "ration_breach":
 			day.breachedQuota[id] = true
 		case "pledge":

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"math"
 	"slices"
 )
 
@@ -121,21 +122,38 @@ func (m *memory) closePlots(v View, morning []plotMemory, day dailyEvidence) {
 		if old.QuotaTargetSeen && old.QuotaTarget == q {
 			quotaTargetDays = old.QuotaTargetDays + 1
 		}
-		fieldDeclineDays := 0
-		if old.FieldStockSeen && postHarvest < old.FieldStock {
-			fieldDeclineDays = old.FieldDeclineDays + 1
+		fieldHarvest, fieldShock := old.FieldHarvest, old.FieldShock
+		fieldFlowSeen := old.FieldFlowSeen
+		if old.FieldStockSeen {
+			observedHarvest := float64(day.harvestByPlot[p.ID])
+			// The stock delta includes growth and crop events minus harvesting.
+			// Add harvest back to estimate realized field production.
+			observedSupply := float64(postHarvest-old.FieldStock) + observedHarvest
+			theoreticalSupply := float64(old.FieldStock) * float64(v.Settings.DailyGrowthPercent) / 100
+			theoreticalSupply = math.Min(theoreticalSupply, float64(max(0, p.Capacity-old.FieldStock)))
+			shock := observedSupply - theoreticalSupply
+			if fieldFlowSeen {
+				fieldHarvest = 0.6*fieldHarvest + 0.4*observedHarvest
+				fieldShock = 0.6*fieldShock + 0.4*shock
+			} else {
+				fieldHarvest = observedHarvest
+				fieldShock = shock
+				fieldFlowSeen = true
+			}
 		}
 		m.Plots[p.ID] = plotMemory{
-			Private:          q,
-			Quota:            quota(p.Rules["quota"]),
-			Trade:            holder(p.Roles, "trade"),
-			Justice:          holder(p.Roles, "justice"),
-			QuotaTarget:      q,
-			QuotaTargetDays:  quotaTargetDays,
-			FieldStock:       postHarvest,
-			FieldDeclineDays: fieldDeclineDays,
-			QuotaTargetSeen:  true,
-			FieldStockSeen:   true,
+			Private:         q,
+			Quota:           quota(p.Rules["quota"]),
+			Trade:           holder(p.Roles, "trade"),
+			Justice:         holder(p.Roles, "justice"),
+			QuotaTarget:     q,
+			QuotaTargetDays: quotaTargetDays,
+			FieldStock:      postHarvest,
+			FieldHarvest:    fieldHarvest,
+			FieldShock:      fieldShock,
+			QuotaTargetSeen: true,
+			FieldStockSeen:  true,
+			FieldFlowSeen:   fieldFlowSeen,
 		}
 	}
 }

@@ -9,10 +9,9 @@ import (
 )
 
 const (
-	selfTrust                 = 0.5 // Trust we give ourselves when ranking the harvest order.
-	criticalSupplyDays        = 1
-	criticalReserveDays       = 2
-	sustainedDeclineThreshold = 2
+	selfTrust            = 0.5 // Trust we give ourselves when ranking the harvest order.
+	bufferForecastDays   = 3
+	bufferCarrotsPerPlot = 1
 )
 
 func fieldStock(stock *int) int {
@@ -118,40 +117,30 @@ func (m *memory) previousQuota(v View, plot int) int {
 func (m *memory) harvest(v View) int {
 	p := v.Plots[v.Self.Plot]
 	need := v.Settings.DailyFood
-	n := len(p.Residents)
-	limit := quota(p.Rules["quota"])
-	request := m.previousQuota(v, p.ID)
+	baseTarget := need
+	if v.Self.Body < v.Settings.BodyCapacity {
+		baseTarget++ // One carrot restores body after the ordinary meal.
+	}
+	privateLimit := m.previousQuota(v, p.ID)
 	if v.Day <= 2 {
-		request = earlyHarvest(v, p.Capacity, n)
+		privateLimit = earlyHarvest(v, p.Capacity, len(p.Residents))
 	}
-	if reserveDays := m.emergencyReserveDays(v); reserveDays > 0 {
-		// Use a short, rolling reserve rather than trying to store food for the
-		// rest of the month. Re-evaluate the field trend again tomorrow.
-		if reserveDays > 1 {
-			m.Doomed = v.AbsoluteDay
-		}
-		room := v.Settings.PersonalCapacity
-		if holder(p.Roles, "trade") == v.Self.ID {
-			room = v.Settings.RepresentativeCapacity
-		}
-		bufferDays := min(reserveDays, remaining(v)+1)
-		want := need*bufferDays + int(math.Ceil(v.Settings.BodyCapacity-v.Self.Body))
-		return max(0, min(want-v.Self.Food, room-v.Self.Food, fieldStock(p.Stock)))
+
+	target := baseTarget
+	if baseTarget > 0 && v.Self.Food < baseTarget+storeTarget &&
+		m.canAllocateBuffer(v) && duty(v, float64(bufferCarrotsPerPlot)) {
+		target += bufferCarrotsPerPlot
 	}
-	if float64(fieldStock(p.Stock)) < needPerResident(v)*float64(n) {
-		meal := need
-		if v.Self.Body < v.Settings.BodyCapacity {
-			meal++
-		}
-		request = max(0, meal-v.Self.Food)
+	// The private forecast and public quota are ceilings, not a reason to take
+	// extra food. Preserve an immediate meal and body repair if a rule is lower.
+	if privateLimit >= 0 {
+		target = min(target, privateLimit)
 	}
-	if limit >= 0 {
-		// Only an immediate shortfall for the ordinary meal justifies a breach.
-		request = min(request, limit)
-		if limit < need {
-			request = max(request, need-v.Self.Food)
-		}
+	if activeLimit := quota(p.Rules["quota"]); activeLimit >= 0 {
+		target = min(target, activeLimit)
 	}
+	target = max(target, baseTarget)
+	request := max(0, target-v.Self.Food)
 	room := v.Settings.PersonalCapacity
 	if holder(p.Roles, "trade") == v.Self.ID {
 		room = v.Settings.RepresentativeCapacity
@@ -159,22 +148,56 @@ func (m *memory) harvest(v View) int {
 	return max(0, min(request, room-v.Self.Food, fieldStock(p.Stock)))
 }
 
-// emergencyReserveDays escalates only when current supply is critical or the
-// field has been below its sustainable stock line while declining for several
-// closes. A low starting stock by itself is not evidence that the field is
-// doomed.
-func (m *memory) emergencyReserveDays(v View) int {
+// canAllocateBuffer forecasts whether the plot can meet recent demand and
+// maintain a productive stock over the next few days, including observed
+// harvest pressure and conservative environmental shocks. The extra carrot is
+// offered to a randomly selected FRED resident only when the whole plot has
+// room for it in that forecast.
+func (m *memory) canAllocateBuffer(v View) bool {
 	p := v.Plots[v.Self.Plot]
 	n := len(p.Residents)
+	need := float64(v.Settings.DailyFood * n)
+	capacity := float64(p.Capacity)
 	stock := float64(fieldStock(p.Stock))
-	if n == 0 || v.Day <= 1 || stock >= needPerResident(v)*float64(n) {
-		return 0
+	rate := float64(v.Settings.DailyGrowthPercent) / 100
+	if n == 0 || need <= 0 || capacity <= 0 || rate <= 0 || stock < need {
+		return false
 	}
-	if stock < float64(criticalSupplyDays*v.Settings.DailyFood*n) {
-		return criticalReserveDays
+
+	projectedHarvest := need
+	shock := 0.0
+	if p.ID >= 0 && p.ID < len(m.Plots) && m.Plots[p.ID].FieldFlowSeen {
+		prior := m.Plots[p.ID]
+		projectedHarvest = math.Max(projectedHarvest, prior.FieldHarvest)
+		// A recent negative production surprise tightens the forecast. Positive
+		// surprises do not count as a recurring source of extra supply.
+		shock = math.Min(0, prior.FieldShock)
 	}
-	if p.ID < len(m.Plots) && m.Plots[p.ID].FieldDeclineDays >= sustainedDeclineThreshold {
-		return 1
+
+	for day := 0; day < bufferForecastDays; day++ {
+		if day > 0 {
+			growth := math.Min(capacity-stock, stock*rate)
+			stock = math.Max(0, stock+growth+shock)
+			shock *= 0.5 // A recent blight is a caution signal, not a permanent loss.
+			// Account for the chance of another crop event over the forecast horizon.
+			if v.Settings.BlightChance > 0 {
+				stock -= v.Settings.BlightChance * math.Min(need, stock)
+			}
+			if v.Settings.BumperChance > 0 {
+				stock += v.Settings.BumperChance * math.Min(need, capacity-stock)
+			}
+			stock = math.Max(0, math.Min(capacity, stock))
+		}
+		if stock < projectedHarvest {
+			return false
+		}
+		postHarvest := stock - projectedHarvest - float64(bufferCarrotsPerPlot)
+		// After the optional buffer, leave enough stock to regrow the plot's
+		// expected daily harvest rather than borrowing from tomorrow.
+		if postHarvest < projectedHarvest/rate {
+			return false
+		}
+		stock = postHarvest
 	}
-	return 0
+	return true
 }
