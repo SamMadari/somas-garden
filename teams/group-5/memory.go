@@ -8,6 +8,10 @@ import (
 
 type plotMemory struct {
 	Private, Quota, Trade, Justice int
+	FieldStock                     int
+	FieldHarvest, FieldShock       float64
+	FieldDeclineDays               int
+	FieldStockSeen, FieldFlowSeen  bool
 }
 
 type tradeRecord struct {
@@ -21,14 +25,15 @@ type breach struct {
 }
 
 type memory struct {
-	Trust     map[int]float64     `json:"trust,omitempty"`
-	Plots     []plotMemory        `json:"plots,omitempty"`
-	Trade     map[int]tradeRecord `json:"trade,omitempty"`
-	Sanctions map[int]int         `json:"sanctions,omitempty"`
-	Breaches  map[int]breach      `json:"breaches,omitempty"`
-	Body      map[int]float64     `json:"body,omitempty"`     // Only bodies below capacity.
-	Escalate  map[int]int         `json:"escalate,omitempty"` // Plot → extra voters after failed ballots.
-	Doomed    int                 `json:"doomed,omitempty"`   // Absolute day our field was judged collapsing.
+	Trust        map[int]float64     `json:"trust,omitempty"`
+	Plots        []plotMemory        `json:"plots,omitempty"`
+	PlotLoad     []int               `json:"plotLoad,omitempty"`
+	LastPlotLoad []int               `json:"lastPlotLoad,omitempty"`
+	Trade        map[int]tradeRecord `json:"trade,omitempty"`
+	Sanctions    map[int]int         `json:"sanctions,omitempty"`
+	Breaches     map[int]breach      `json:"breaches,omitempty"`
+	Body         map[int]float64     `json:"body,omitempty"`     // Only bodies below capacity.
+	Escalate     map[int]int         `json:"escalate,omitempty"` // Plot → extra voters after failed ballots.
 }
 
 func (m *memory) withMemory(a Action) Action {

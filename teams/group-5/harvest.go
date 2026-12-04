@@ -80,7 +80,7 @@ func needPerResident(v View) float64 {
 func nextQuota(v View, capacity, residents, stock, activeQuota, privateQuota int) int {
 	need := v.Settings.DailyFood
 	growth := 1 + float64(v.Settings.DailyGrowthPercent)/100
-	forecast := float64(min(capacity, stock+stock*v.Settings.DailyGrowthPercent/100))
+	forecast := min(float64(capacity), float64(stock)*growth)
 	needLine := needPerResident(v)
 	safeLine := needLine + float64(max(0, need-1))
 	highLine := math.Ceil(float64(need+1) + safeLine/growth - 1e-9)
@@ -115,66 +115,130 @@ func (m *memory) previousQuota(v View, plot int) int {
 func (m *memory) harvest(v View) int {
 	p := v.Plots[v.Self.Plot]
 	need := v.Settings.DailyFood
-	n := len(p.Residents)
-	limit := quota(p.Rules["quota"])
-	request := m.previousQuota(v, p.ID)
-	if v.Day <= 2 {
-		request = earlyHarvest(v, p.Capacity, n)
-	}
-	if doomedField(v) {
-		// Restraint cannot save a field that others are stripping. Store
-		// enough to live as long as possible instead (section 5.3 comment:
-		// selfish before selfless).
-		m.Doomed = v.AbsoluteDay
-		room := v.Settings.PersonalCapacity
-		if holder(p.Roles, "trade") == v.Self.ID {
-			room = v.Settings.RepresentativeCapacity
-		}
-		want := need*(remaining(v)+1) + int(math.Ceil(v.Settings.BodyCapacity-v.Self.Body))
-		return max(0, min(want-v.Self.Food, room-v.Self.Food, fieldStock(p.Stock)))
-	}
-	if float64(fieldStock(p.Stock)) < needPerResident(v)*float64(n) {
-		meal := need
-		if v.Self.Body < v.Settings.BodyCapacity {
-			meal++
-		}
-		request = max(0, meal-v.Self.Food)
-	}
-	if limit >= 0 {
-		// Only an immediate shortfall for the ordinary meal justifies a breach.
-		request = min(request, limit)
-		if limit < need {
-			request = max(request, need-v.Self.Food)
-		}
+	baseMeal := need
+	if v.Self.Body < v.Settings.BodyCapacity {
+		baseMeal++
 	}
 	room := v.Settings.PersonalCapacity
 	if holder(p.Roles, "trade") == v.Self.ID {
 		room = v.Settings.RepresentativeCapacity
 	}
+	riskDays := m.reserveDays(v)
+	reserve := storeTarget + riskDays*max(0, need)
+	target := baseMeal + reserve
+	request := max(0, target-v.Self.Food)
+	if remaining(v) == 0 {
+		// Unused food has no carry-over value after the last eating phase.
+		// Every extra carrot eaten earns satisfaction, so use free storage.
+		request = max(0, room-v.Self.Food)
+	}
+	privateLimit := m.previousQuota(v, p.ID)
+	if v.Day <= 2 {
+		privateLimit = earlyHarvest(v, p.Capacity, len(p.Residents))
+	}
+	if privateLimit >= 0 && remaining(v) > 0 {
+		// A private target is a normal-day restraint, not a hard barrier to
+		// building the small reserve indicated by the field-flow estimate.
+		allowance := privateLimit
+		if riskDays > 0 {
+			allowance = max(allowance, need+riskDays)
+		}
+		request = min(request, allowance)
+	}
+	activeLimit := quota(p.Rules["quota"])
+	if activeLimit >= 0 {
+		quotaRoom := max(0, activeLimit-v.Self.Harvested)
+		if riskDays < 2 {
+			request = min(request, quotaRoom)
+		} else {
+			// A severe, observed shortage justifies a limited advisory-quota
+			// breach to protect one or two meals for the agent itself.
+			request = min(request, max(quotaRoom, need+riskDays))
+		}
+	}
+	// Keep today's meal and body recovery ahead of discretionary storage,
+	// even when a private estimate or advisory quota is too restrictive.
+	request = max(request, max(0, baseMeal-v.Self.Food))
 	return max(0, min(request, room-v.Self.Food, fieldStock(p.Stock)))
 }
 
-// doomedField reports a field below the need line (7n) that is falling
-// because residents over-harvest, rather than from a one-off blight. It also
-// covers any field too small to feed everyone for two days.
-func doomedField(v View) bool {
+// reserveDays converts observed plot depletion into a small, temporary
+// personal safety buffer. A low stock level alone is not enough: recent
+// harvest pressure and realized field production also have to imply a short
+// runway. This lets FRED cooperate while replenishment covers demand and
+// protect its own meals when the field is being drawn down.
+func (m *memory) reserveDays(v View) int {
+	if v.Self.Plot < 0 || v.Self.Plot >= len(v.Plots) || v.Settings.DailyFood <= 0 {
+		return 0
+	}
 	p := v.Plots[v.Self.Plot]
 	n := len(p.Residents)
 	stock := float64(fieldStock(p.Stock))
-	if n == 0 || v.Day <= 1 || stock >= needPerResident(v)*float64(n) {
-		return false
+	if n == 0 || stock <= 0 {
+		return 2
 	}
-	if stock < float64(2*v.Settings.DailyFood*n) {
-		return true
-	}
-	if p.CropEvent == "blight" {
-		return false
-	}
-	excess := 0
-	for _, e := range v.Actions {
-		if e.Kind == "harvest" && e.Plot == p.ID && e.AbsoluteDay == v.AbsoluteDay-1 {
-			excess += max(0, int(e.Amount)-v.Settings.DailyFood-1)
+	need := float64(v.Settings.DailyFood * n)
+	demand := need
+	var prior plotMemory
+	if p.ID >= 0 && p.ID < len(m.Plots) {
+		prior = m.Plots[p.ID]
+		if prior.FieldFlowSeen {
+			demand = math.Max(demand, prior.FieldHarvest)
 		}
 	}
-	return excess >= n
+	production := expectedFieldGrowth(v, p, int(stock), n)
+	if prior.FieldFlowSeen {
+		production += math.Min(0, prior.FieldShock)
+	}
+	// Count blight as expected lost production. Ignore bumper gains so a lucky
+	// event does not justify drawing down a reserve.
+	production -= v.Settings.BlightChance * math.Min(need, stock)
+	production = math.Max(0, production)
+	netDraw := demand - production
+	if netDraw <= 0 {
+		if stock < demand*1.1 && p.CropEvent == "blight" {
+			return 1
+		}
+		return 0
+	}
+	if stock <= demand*1.1 {
+		return 2
+	}
+	runway := (stock - demand) / netDraw
+	if runway <= 2 {
+		return 2
+	}
+	rate := production / math.Max(1, stock)
+	sustainableStock := math.Inf(1)
+	if rate > 0 {
+		sustainableStock = demand / rate
+	}
+	if runway <= 5 && stock < sustainableStock*1.25 {
+		return 1
+	}
+	if prior.FieldDeclineDays >= 3 && stock < sustainableStock {
+		return 1
+	}
+	return 0
+}
+
+func (m *memory) reserveFood(v View) int {
+	return storeTarget + m.reserveDays(v)*max(0, v.Settings.DailyFood)
+}
+
+// expectedFieldGrowth mirrors both current and legacy world growth rules.
+func expectedFieldGrowth(v View, p PlotView, stock, residents int) float64 {
+	if stock <= 0 || p.Capacity <= 0 || residents <= 0 {
+		return 0
+	}
+	settings := v.Settings
+	room := float64(max(0, p.Capacity-stock))
+	if room == 0 {
+		return 0
+	}
+	if settings.ProductiveCapacity > 0 {
+		workers := math.Min(float64(residents), float64(p.Capacity)/settings.ProductiveCapacity)
+		return math.Min(room, math.Max(0, settings.Growth*workers*float64(stock)/float64(p.Capacity)))
+	}
+	return math.Min(room, float64(stock)*float64(settings.DailyGrowthPercent)/100)
 }

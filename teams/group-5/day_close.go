@@ -3,6 +3,7 @@
 package main
 
 import (
+	"math"
 	"slices"
 )
 
@@ -20,6 +21,12 @@ func (m *memory) closeDay(v View) {
 	}
 	if m.Body == nil {
 		m.Body = map[int]float64{}
+	}
+	if len(m.PlotLoad) != len(v.Plots) {
+		m.PlotLoad = make([]int, len(v.Plots))
+	}
+	for _, p := range v.Plots {
+		m.PlotLoad[p.ID] = max(m.PlotLoad[p.ID], len(p.HarvestOrder))
 	}
 	m.reviewOwnBallots(v)
 	day := m.readDailyActions(v, morning)
@@ -107,12 +114,40 @@ func (m *memory) closePlots(v View, morning []plotMemory, day dailyEvidence) {
 		// No harvest occurs after proposals. Subtract only actual planting to
 		// recover R. A failed field has no residents left to harvest tomorrow.
 		postHarvest := max(0, fieldStock(p.Stock)-day.planted[p.ID])
+		fieldHarvest, fieldShock := old.FieldHarvest, old.FieldShock
+		fieldDeclineDays := old.FieldDeclineDays
+		fieldFlowSeen := old.FieldFlowSeen
+		if old.FieldStockSeen {
+			observedHarvest := float64(day.harvestByPlot[p.ID])
+			observedSupply := float64(postHarvest-old.FieldStock) + observedHarvest
+			expectedSupply := expectedFieldGrowth(v, p, old.FieldStock, n)
+			shock := observedSupply - expectedSupply
+			if fieldFlowSeen {
+				fieldHarvest = 0.6*fieldHarvest + 0.4*observedHarvest
+				fieldShock = math.Min(0, 0.6*fieldShock+0.4*shock)
+			} else {
+				fieldHarvest = observedHarvest
+				fieldShock = math.Min(0, shock)
+				fieldFlowSeen = true
+			}
+			if postHarvest < old.FieldStock && shock < -0.5 {
+				fieldDeclineDays++
+			} else {
+				fieldDeclineDays = 0
+			}
+		}
 		q := nextQuota(v, p.Capacity, n, postHarvest, old.Quota, old.Private)
 		m.Plots[p.ID] = plotMemory{
-			Private: q,
-			Quota:   quota(p.Rules["quota"]),
-			Trade:   holder(p.Roles, "trade"),
-			Justice: holder(p.Roles, "justice"),
+			Private:          q,
+			Quota:            quota(p.Rules["quota"]),
+			Trade:            holder(p.Roles, "trade"),
+			Justice:          holder(p.Roles, "justice"),
+			FieldStock:       postHarvest,
+			FieldHarvest:     fieldHarvest,
+			FieldShock:       fieldShock,
+			FieldDeclineDays: fieldDeclineDays,
+			FieldStockSeen:   true,
+			FieldFlowSeen:    fieldFlowSeen,
 		}
 	}
 }
